@@ -1,4 +1,4 @@
-import { resolveCompletionAnswers } from './completion';
+import { resolveCompletionAnswers, type CompletionReviewInfo } from './completion';
 import { authorize, clientIp, handleOptions, json } from './http';
 import { extractImageUrls } from './images';
 import {
@@ -14,12 +14,15 @@ import {
 import { logSearch, queryLogs, type SearchLog } from './log';
 import { buildAnswerTags, buildOcsConfig, TOKEN_PLACEHOLDER } from './ocs-config';
 import { lettersToOptionTexts, parseLlmAnswer } from './parse';
+import { reviewCompletion } from './review';
 
 export interface Env {
   LLM_TEMPERATURE?: string;
   LLM_TIMEOUT_MS?: string;
   VISION_ENABLED?: string;
   LOG_ENABLED?: string;
+  /** 默认开启填空独立上下文复核; false 仅用于显式选择单轮调用。 */
+  COMPLETION_REVIEW_ENABLED?: string;
   /** 搜题请求 (/api/search) 与 /ocs-config.json 的鉴权 token */
   AUTH_TOKEN?: string;
   /** 日志页 (/api/logs) 的鉴权 token, 与 AUTH_TOKEN 相互独立 */
@@ -204,8 +207,12 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
 
   // 总耗时从第一次尝试开始计, 与总时限 LLM_TIMEOUT_MS 对应
   const started = Date.now();
-  const outcome = await callWithFailover(env, messages, candidates, started + llmTimeoutMs(env));
-  const latencyMs = Date.now() - started;
+  const timeoutMs = llmTimeoutMs(env);
+  const deadline = started + timeoutMs;
+  const needsReview = type === 'completion' && env.COMPLETION_REVIEW_ENABLED !== 'false';
+  // 给复核预留一半预算; 两轮合计仍受同一个总时限约束。
+  const draftDeadline = needsReview ? started + Math.ceil(timeoutMs / 2) : deadline;
+  const outcome = await callWithFailover(env, messages, candidates, draftDeadline);
 
   if (!outcome.ok) {
     // 日志主字段记录最后一次尝试, 更早的失败记入 fallbacks
@@ -215,7 +222,7 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
       model: last?.model ?? '',
       answers: '',
       reason: '',
-      latencyMs,
+      latencyMs: Date.now() - started,
       status: 'error',
       error: last?.error ?? '',
       promptTokens: 0,
@@ -230,10 +237,13 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
 
   const { result, candidate, index, fallbacks } = outcome;
   const parsed = parseLlmAnswer(result.content, type);
-  const reason = parsed.reason;
-  // 选择/判断题的字母答案换成选项原文, OCS 才能稳定匹配 (见 lettersToOptionTexts)
+  let reason = parsed.reason;
   let answers: string[] = [];
   let answerError = '';
+  let completionReview: CompletionReviewInfo | undefined;
+  let promptTokens = result.usage.promptTokens;
+  let completionTokens = result.usage.completionTokens;
+  let cachedTokens = result.usage.cachedTokens;
   try {
     answers = type === 'completion'
       ? resolveCompletionAnswers(title, parsed)
@@ -241,8 +251,27 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
   } catch (err) {
     answerError = err instanceof Error ? err.message : String(err);
   }
-  // 模型正常返回但答案为空不换候选: 换模型多半同样答不出, 只会多等一轮
+
+  // 只有结构完整的填空初稿才进入一次独立上下文复核; 复核只用初稿成功的同一 BYOK 候选。
+  if (needsReview && !answerError && answers.length > 0) {
+    const review = await reviewCompletion(env, title, options, images, visionEnabled, answers, candidate, deadline);
+    promptTokens += review.usage.promptTokens;
+    completionTokens += review.usage.completionTokens;
+    cachedTokens += review.usage.cachedTokens;
+    completionReview = review.review;
+    answers = review.answers;
+    reason = review.reason;
+    answerError = review.error;
+  }
+
+  const latencyMs = Date.now() - started;
   const status = answerError ? 'error' : answers.length > 0 ? 'ok' : 'no_answer';
+  const reviewAudit = completionReview ? JSON.stringify({
+    ...completionReview,
+    draftAnswers: completionReview.draftAnswers.slice(0, 50).map((answer) => answer.slice(0, 256)),
+    ...(completionReview.filledQuestion ? { filledQuestion: completionReview.filledQuestion.slice(0, 3000) } : {}),
+    ...(completionReview.detail ? { detail: completionReview.detail.slice(0, 500) } : {})
+  }) : '';
   await log({
     ...logBase,
     model: candidate.model,
@@ -251,12 +280,13 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     latencyMs,
     status,
     error: answerError,
-    promptTokens: result.usage.promptTokens,
-    completionTokens: result.usage.completionTokens,
-    cachedTokens: result.usage.cachedTokens,
+    promptTokens,
+    completionTokens,
+    cachedTokens,
     thinkEffort: candidate.thinkEffort || '',
     baseUrl: candidate.baseUrl,
-    fallbacks
+    fallbacks,
+    completionReview: reviewAudit
   });
   if (answerError) return json({ code: 1, msg: answerError });
   if (status === 'no_answer') {
@@ -271,9 +301,9 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
       model: candidate.model,
       latency_ms: latencyMs,
       usage: {
-        prompt_tokens: result.usage.promptTokens,
-        completion_tokens: result.usage.completionTokens,
-        cached_tokens: result.usage.cachedTokens
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        cached_tokens: cachedTokens
       },
       tags: buildAnswerTags(candidate, index, fallbacks)
     }

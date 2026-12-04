@@ -21,7 +21,8 @@ const CREATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS logs (
   think_effort TEXT NOT NULL DEFAULT '',
   ip TEXT NOT NULL DEFAULT '',
   base_url TEXT NOT NULL DEFAULT '',
-  fallbacks TEXT NOT NULL DEFAULT ''
+  fallbacks TEXT NOT NULL DEFAULT '',
+  completion_review TEXT NOT NULL DEFAULT ''
 )`;
 
 /** 旧库(无 token / think_effort / ip / base_url / fallbacks 列)的幂等迁移: 重复列报错会被忽略 */
@@ -32,7 +33,8 @@ const MIGRATIONS = [
   "ALTER TABLE logs ADD COLUMN think_effort TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE logs ADD COLUMN ip TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE logs ADD COLUMN base_url TEXT NOT NULL DEFAULT ''",
-  "ALTER TABLE logs ADD COLUMN fallbacks TEXT NOT NULL DEFAULT ''"
+  "ALTER TABLE logs ADD COLUMN fallbacks TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE logs ADD COLUMN completion_review TEXT NOT NULL DEFAULT ''"
 ];
 
 let schemaReady = false;
@@ -78,6 +80,8 @@ export interface SearchLog {
   baseUrl: string;
   /** 最后一次尝试之前失败的尝试 */
   fallbacks: FailedAttempt[];
+  /** 独立上下文填空复核记录, 空串表示无复核或旧日志。 */
+  completionReview?: string;
 }
 
 export async function logSearch(env: Env, entry: SearchLog): Promise<void> {
@@ -85,8 +89,8 @@ export async function logSearch(env: Env, entry: SearchLog): Promise<void> {
   if (!(await ensureSchema(env))) return;
   try {
     await env.DB.prepare(
-      `INSERT INTO logs (ts, question_type, title, options, images, model, answers, reason, latency_ms, status, error, prompt_tokens, completion_tokens, cached_tokens, think_effort, ip, base_url, fallbacks)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO logs (ts, question_type, title, options, images, model, answers, reason, latency_ms, status, error, prompt_tokens, completion_tokens, cached_tokens, think_effort, ip, base_url, fallbacks, completion_review)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         new Date().toISOString(),
@@ -106,7 +110,8 @@ export async function logSearch(env: Env, entry: SearchLog): Promise<void> {
         entry.thinkEffort.slice(0, 32),
         entry.ip.slice(0, 64),
         entry.baseUrl.slice(0, 500),
-        serializeFallbacks(entry.fallbacks)
+        serializeFallbacks(entry.fallbacks),
+        (entry.completionReview ?? '').slice(0, 20000)
       )
       .run();
   } catch (err) {

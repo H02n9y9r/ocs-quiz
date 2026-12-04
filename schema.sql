@@ -17,5 +17,6 @@ CREATE TABLE IF NOT EXISTS logs (
   think_effort TEXT NOT NULL DEFAULT '',
   ip TEXT NOT NULL DEFAULT '',
   base_url TEXT NOT NULL DEFAULT '',
-  fallbacks TEXT NOT NULL DEFAULT ''
+  fallbacks TEXT NOT NULL DEFAULT '',
+  completion_review TEXT NOT NULL DEFAULT ''
 );

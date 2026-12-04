@@ -6,8 +6,8 @@ import { build } from 'esbuild';
 const built = await build({
   stdin: {
     contents: `export { parseLlmAnswer } from './src/parse';
-      export { resolveCompletionAnswers } from './src/completion';
-      export { buildSystemPrompt } from './src/llm';
+      export { resolveCompletionAnswers, fillCompletion, readCompletionReview } from './src/completion';
+      export { buildSystemPrompt, buildCompletionReviewMessages } from './src/llm';
       export { buildOcsConfig } from './src/ocs-config';
       export { default as worker } from './src/index';`,
     resolveDir: process.cwd(),
@@ -15,7 +15,7 @@ const built = await build({
   },
   bundle: true, write: false, platform: 'neutral', format: 'esm', target: 'es2022'
 });
-const { parseLlmAnswer, resolveCompletionAnswers, buildSystemPrompt, buildOcsConfig, worker } =
+const { parseLlmAnswer, resolveCompletionAnswers, fillCompletion, readCompletionReview, buildSystemPrompt, buildCompletionReviewMessages, buildOcsConfig, worker } =
   await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
 const parse = (answers, extra = {}) => parseLlmAnswer(JSON.stringify({ answers, ...extra }), 'completion');
 
@@ -112,20 +112,120 @@ test('prompt specifies missing fragments, repeated slots and filledQuestion', ()
   for (const part of ['缺失片段', '不要去重', 'filledQuestion', '可解释', '人工智能']) assert.ok(prompt.includes(part));
 });
 
-async function search(t, title, answers, extra = {}, type = 'completion', options = '') {
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+async function search(t, title, answers, extra = {}, type = 'completion', options = '', config = {}) {
+  const responses = [{ answers, ...extra }, ...(config.reviewContent !== undefined ? [config.reviewContent] : [])];
+  let callCount = 0;
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (url, init) => {
     assert.equal(url, 'https://llm.example/v1/chat/completions');
     const requestBody = JSON.parse(init.body);
-    assert.ok(requestBody.messages[0].content.includes('filledQuestion'));
-    return Response.json({ choices: [{ message: { content: JSON.stringify({ answers, ...extra }) } }] });
+    assert.ok(JSON.stringify(requestBody.messages).includes('filledQuestion'));
+    const content = responses[callCount++];
+    if (typeof content !== 'string') return Response.json({ choices: [{ message: { content: JSON.stringify(content) } }], usage: { prompt_tokens: 10, completion_tokens: 5 } });
+    return Response.json({ choices: [{ message: { content } }], usage: { prompt_tokens: 7, completion_tokens: 4 } });
   });
   const response = await worker.fetch(new Request('https://quiz.example/api/search', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ title, type, options, apiKey: 'test-key', baseUrl: 'https://llm.example/v1', model: 'test-model' })
-  }), { LOG_ENABLED: 'false' });
+  }), { LOG_ENABLED: 'false', COMPLETION_REVIEW_ENABLED: config.reviewEnabled === true ? 'true' : 'false' });
   assert.equal(response.status, 200);
-  return response.json();
+  return { ...await response.json(), _callCount: fetchMock.mock.calls.length };
 }
+
+function reviewPayload(title, answers, extras = {}) {
+  return JSON.stringify({
+    verified: true,
+    answers,
+    filledQuestion: fillCompletion(title, answers),
+    checks: answers.map((_, i) => ({ blank: i + 1, fits: true, reason: '与本空上下文及概念定义一致' })),
+    reason: '逐空核对上下文与知识点',
+    ...extras
+  });
+}
+test('review helper sends numbered fixed contexts and exact normalized final answers', () => {
+  const title = '采样率表示每秒采集的____数量，量化位数影响采样值的____精度。';
+  const messages = buildCompletionReviewMessages(title, '', [], true, ['样本', '量化']);
+  const reviewPrompt = messages[0].content;
+  assert.match(reviewPrompt, /独立上下文/);
+  assert.match(messages[1].content, /before.*after/);
+  assert.match(messages[2].content, /样本/);
+  const result = readCompletionReview(title, reviewPayload(title, ['样本', '量化']));
+  assert.deepEqual(resolveCompletionAnswers(title, result), ['样本', '量化']);
+});
+test('review protocol requires explicit verification and a filled sentence matching every answer', () => {
+  const title = '____和____';
+  for (const raw of ['not json', JSON.stringify({ answers: ['甲', '乙'] }), JSON.stringify({ verified: 'yes', answers: ['甲', '乙'] })]) {
+    assert.throws(() => readCompletionReview(title, raw), /无效 JSON|verified/);
+  }
+  assert.deepEqual(readCompletionReview(title, JSON.stringify({ verified: false, answers: ['甲', '乙'], reason: '不确定' })).answers, []);
+  assert.throws(() => readCompletionReview(title, reviewPayload(title, ['甲', '乙'], { checks: [{ blank: 1, fits: true, reason: 'ok' }] })), /逐空确认/);
+  assert.throws(() => readCompletionReview(title, JSON.stringify({ ...JSON.parse(reviewPayload(title, ['甲', '乙'])), filledQuestion: '甲和丙' })), /不一致/);
+  assert.throws(() => readCompletionReview(title, reviewPayload(title, ['甲', ''])), /答案含缺项/);
+});
+test('review keeps the screenshot sample/quantization answers when they fit the question', async (t) => {
+  const title = '数字语音信号的采样率表示每秒采集的____数量，量化位数影响采样值的____精度。';
+  const response = await search(t, title, ['样本', '量化'], {
+    filledQuestion: '数字语音信号的采样率表示每秒采集的样本数量，量化位数影响采样值的量化精度。'
+  }, 'completion', '', { reviewEnabled: true, reviewContent: reviewPayload(title, ['样本', '量化']) });
+  assert.equal(response.code, 0);
+  assert.deepEqual(response.data.answers, ['样本', '量化']);
+  assert.equal(response._callCount, 2);
+});
+test('semantic review corrects a mismatched draft before Worker returns answers', async (t) => {
+  const title = '数字语音信号的采样率表示每秒采集的____数量，量化位数影响采样值的____精度。';
+  const draft = { answers: ['样本', '频率'], filledQuestion: '数字语音信号的采样率表示每秒采集的样本数量，量化位数影响采样值的频率精度。' };
+  const response = await search(t, title, draft.answers, { filledQuestion: draft.filledQuestion }, 'completion', '', {
+    reviewEnabled: true,
+    reviewContent: reviewPayload(title, ['样本', '量化'])
+  });
+  assert.equal(response.code, 0);
+  assert.deepEqual(response.data.answers, ['样本', '量化']);
+  assert.equal(response.data.reason, '逐空核对上下文与知识点');
+  assert.deepEqual(response.data.usage, { prompt_tokens: 17, completion_tokens: 9, cached_tokens: 0 });
+  assert.equal(response._callCount, 2);
+});
+test('review abstention and malformed review never release the first draft', async (t) => {
+  const title = '____性';
+  for (const reviewContent of [
+    JSON.stringify({ verified: false, answers: [], reason: '上下文不足' }),
+    'invalid review json',
+    JSON.stringify({ verified: true, answers: ['可解释'], filledQuestion: '可解释性', checks: [] })
+  ]) {
+    const response = await search(t, title, ['可解释'], { filledQuestion: '可解释性' }, 'completion', '', { reviewEnabled: true, reviewContent });
+    assert.equal(response.code, 1);
+    assert.equal(response.data, undefined);
+    assert.equal(response._callCount, 2);
+  }
+});
+test('review timeout fails closed and invalid drafts skip review', async (t) => {
+  const title = '____性';
+  let calls = 0;
+  let mode = 'timeout';
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    if (mode === 'timeout' && calls === 1) await new Promise((resolve) => setTimeout(resolve, 30));
+    const content = mode === 'timeout'
+      ? { answers: ['可解释'], filledQuestion: '可解释性' }
+      : { answers: ['甲', '乙'], filledQuestion: '甲性' };
+    return Response.json({ choices: [{ message: { content: JSON.stringify(content) } }] });
+  });
+  const timeoutResponse = await worker.fetch(new Request('https://quiz.example/api/search', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, type: 'completion', apiKey: 'k', baseUrl: 'https://llm.example/v1', model: 'm' })
+  }), { LOG_ENABLED: 'false', LLM_TIMEOUT_MS: '15' });
+  const timeoutBody = await timeoutResponse.json();
+  assert.equal(timeoutBody.code, 1);
+  assert.equal(timeoutBody.data, undefined);
+  assert.equal(calls, 1);
+
+  calls = 0;
+  mode = 'bad-draft';
+  const badDraft = await worker.fetch(new Request('https://quiz.example/api/search', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, type: 'completion', apiKey: 'k', baseUrl: 'https://llm.example/v1', model: 'm' })
+  }), { LOG_ENABLED: 'false' });
+  assert.equal((await badDraft.json()).code, 1);
+  assert.equal(calls, 1);
+});
 test('real Worker API returns only the fragment and OCS handler preserves it', async (t) => {
   const response = await search(t, '称为____性。', ['可解释性'], { filledQuestion: '称为可解释性。' });
   assert.equal(response.code, 0);

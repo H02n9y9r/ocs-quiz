@@ -3,9 +3,24 @@ import type { ParsedAnswer } from './parse';
 /** Only visible, explicit blanks. Do not treat identifiers such as __init__ as blanks. */
 function questionParts(title: string): string[] | undefined {
   const parts = title.split(/(?<![\w])(?:_{2,}|＿{2,}|﹏{2,})(?![\w])|(?<![\w$])(?:\([\s\u3000]*\)|（[\s\u3000]*）)/u);
-  if (parts.length < 2) return undefined;
-  if (parts.length > 51) throw new Error('填空数量超过 50 个, 请拆分题目后重试');
-  return parts;
+  return parts.length > 1 ? parts : undefined;
+}
+
+/** Give the model the fixed context of each slot without treating it as part of the answer. */
+export function completionSlots(title: string): Array<{ blank: number; before: string; after: string }> {
+  const parts = questionParts(title);
+  return parts?.slice(0, -1).slice(0, 50).map((before, i) => ({
+    blank: i + 1,
+    before: before.slice(-120),
+    after: parts[i + 1].slice(0, 120)
+  })) ?? [];
+}
+
+/** Substitute by slot order, preserving every fixed character of the question. */
+export function fillCompletion(title: string, answers: string[]): string | undefined {
+  const parts = questionParts(title);
+  if (!parts || parts.length - 1 !== answers.length) return undefined;
+  return parts.reduce((text, part, i) => text + (i ? answers[i - 1] : '') + part, '');
 }
 
 /**
@@ -45,6 +60,7 @@ function extractFragments(parts: string[], filled: string): string[] {
 
 export function resolveCompletionAnswers(title: string, parsed: ParsedAnswer): string[] {
   const parts = questionParts(title);
+  if (parts && parts.length > 51) throw new Error('填空数量超过 50 个, 请拆分题目后重试');
   const answers = parsed.answers;
   // Respect an explicit abstention even when the model echoes the unchanged title.
   if (!answers.length) return answers;
@@ -61,4 +77,50 @@ export function resolveCompletionAnswers(title: string, parsed: ParsedAnswer): s
     return extractFragments(parts, parsed.filledQuestion);
   }
   return answers;
+}
+
+export interface CompletionReviewInfo {
+  status: 'confirmed' | 'corrected' | 'abstained' | 'failed' | 'disabled';
+  draftAnswers: string[];
+  filledQuestion?: string;
+  detail?: string;
+}
+
+/**
+ * A review is a strict protocol, not a loose answer fallback. It must explicitly
+ * approve its final answers and the exact substitution must agree with them.
+ * This checks consistency of the model's review, not objective subject knowledge.
+ */
+export function readCompletionReview(title: string, raw: string): ParsedAnswer {
+  let obj: Record<string, unknown>;
+  try {
+    const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+    obj = parsed as Record<string, unknown>;
+  } catch {
+    throw new Error('填空复核返回了无效 JSON, 已停止自动回填');
+  }
+  const reason = typeof obj.reason === 'string' ? obj.reason.slice(0, 500) : '';
+  if (obj.verified === false) return { answers: [], reason: reason || '复核未确认所有空的答案' };
+  if (obj.verified !== true) throw new Error('填空复核缺少明确的 verified 确认, 已停止自动回填');
+  if (!Array.isArray(obj.answers) || !obj.answers.length || obj.answers.length > 50 ||
+      obj.answers.some((answer) => typeof answer !== 'string' || !answer.trim() || answer.length > 1000)) {
+    throw new Error('填空复核答案含缺项或格式错误, 已停止自动回填');
+  }
+  const answers = obj.answers.map((answer: string) => answer.trim());
+  if (!Array.isArray(obj.checks) || obj.checks.length !== answers.length || obj.checks.some((check, i) =>
+    !check || typeof check !== 'object' || check.blank !== i + 1 || check.fits !== true ||
+    typeof check.reason !== 'string' || !check.reason.trim()
+  )) {
+    throw new Error('填空复核未逐空确认知识含义, 已停止自动回填');
+  }
+  const expected = fillCompletion(title, answers);
+  if (questionParts(title) && expected === undefined) {
+    throw new Error('填空复核答案数量不匹配, 已停止自动回填');
+  }
+  if (expected !== undefined && obj.filledQuestion !== expected) {
+    throw new Error('填空复核答案与回填后的题干不一致, 已停止自动回填');
+  }
+  return { answers, reason, ...(expected !== undefined ? { filledQuestion: expected } : {}) };
 }

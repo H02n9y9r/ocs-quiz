@@ -23,6 +23,8 @@ export interface LogRow {
   base_url?: string;
   /** 此前失败的尝试, JSON 数组 (见 parseFallbacks); 无降级为空串 */
   fallbacks?: string;
+  /** 逐空复核记录; 新增字段之前的旧日志缺失 */
+  completion_review?: string;
 }
 
 /** 一次失败的尝试 (与服务端 FailedAttempt 保持同步) */
@@ -194,6 +196,30 @@ export function parseAnswers(raw: string): string[] {
     // answers 超长被截断时不是合法 JSON
   }
   return [];
+}
+
+export interface CompletionReviewView {
+  status: 'confirmed' | 'corrected' | 'abstained' | 'failed' | 'disabled';
+  draftAnswers: string[];
+  filledQuestion?: string;
+  detail?: string;
+}
+
+export function parseCompletionReview(raw?: string): CompletionReviewView | undefined {
+  if (!raw) return undefined;
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    const statuses = ['confirmed', 'corrected', 'abstained', 'failed', 'disabled'];
+    if (!statuses.includes(String(value.status)) || !Array.isArray(value.draftAnswers)) return undefined;
+    return {
+      status: value.status as CompletionReviewView['status'],
+      draftAnswers: value.draftAnswers.map(String),
+      ...(typeof value.filledQuestion === 'string' ? { filledQuestion: value.filledQuestion } : {}),
+      ...(typeof value.detail === 'string' ? { detail: value.detail } : {})
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 export interface OptionView {

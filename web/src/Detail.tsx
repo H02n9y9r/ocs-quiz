@@ -7,6 +7,7 @@ import {
   formatLatency,
   hostOf,
   latencyLevel,
+  parseCompletionReview,
   parseFallbacks,
   plainText,
   timeParts,
@@ -31,6 +32,7 @@ export function Detail({ row, timeoutMs, onZoom }: { row: LogRow; timeoutMs: num
   const [copied, setCopied] = useState(false);
   const view = useMemo(() => analyzeRow(row), [row]);
   const fallbacks = useMemo(() => parseFallbacks(row.fallbacks), [row.fallbacks]);
+  const completionReview = useMemo(() => parseCompletionReview(row.completion_review), [row.completion_review]);
   const tp = timeParts(row.ts);
 
   useEffect(() => {
@@ -119,6 +121,21 @@ export function Detail({ row, timeoutMs, onZoom }: { row: LogRow; timeoutMs: num
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {completionReview && (
+        <div className={`card completion-review completion-review-${completionReview.status}`}>
+          <span className="card-label">
+            填空复核 · {{ confirmed: '通过', corrected: '已纠正', abstained: '未确认', failed: '失败', disabled: '未启用' }[completionReview.status]}
+          </span>
+          {(completionReview.status === 'corrected' || completionReview.status === 'failed') && completionReview.draftAnswers.length > 0 && (
+            <p>初稿（未直接回填）：{completionReview.draftAnswers.join(' # ')}</p>
+          )}
+          {completionReview.filledQuestion && (
+            <p className="review-filled"><strong>复核后回填句：</strong><RichText text={completionReview.filledQuestion} onZoom={onZoom} /></p>
+          )}
+          {completionReview.detail && <p>{completionReview.detail}</p>}
         </div>
       )}
 

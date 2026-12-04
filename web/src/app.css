@@ -593,6 +593,30 @@ select.btn {
   border-radius: 14px;
 }
 
+.completion-review {
+  margin-top: 12px;
+  padding: 14px 16px;
+  line-height: 1.7;
+}
+
+.completion-review p {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.completion-review-corrected {
+  border-color: var(--primary);
+}
+
+.completion-review-failed,
+.completion-review-abstained {
+  border-color: var(--err-fg);
+}
+
+.review-filled {
+  color: var(--text);
+}
+
 .card-label {
   font-size: 12px;
   font-weight: 600;
