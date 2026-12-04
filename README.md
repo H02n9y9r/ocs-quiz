@@ -1,4 +1,9 @@
 # OCS Quiz
+
+> 本仓库是 [swim233/ocs-quiz](https://github.com/swim233/ocs-quiz) 的 Fork，保留原作者 TheSw1m 的版权声明与 [MIT 许可证](./LICENSE)。
+>
+> 本 Fork 修复了填空答案重复题干文字的问题：例如 `____性` 只填写“可解释”，并保留多个空中的相同答案。答案数量不符、缺项或回填存在歧义时会提示错误并停止填写。新增 25 项回归测试，可运行 `npm test` 验证；测试中的模型响应为模拟数据，实际答案内容仍取决于所用大模型。
+
 <img width="1672" height="941" alt="image" src="https://github.com/user-attachments/assets/352c89c8-a1f2-4c2a-8762-f99b81747dbd" />
 
 给 [OCS 网课助手](https://docs.ocsjs.com/) 用的 AI 题库。部署在 Cloudflare Workers 上，把 OCS 发来的题目转交给大模型作答，再把答案返回给 OCS 自动填写。
@@ -43,7 +48,7 @@
 **1. 下载代码并安装依赖**
 
 ```bash
-git clone https://github.com/swim233/ocs-quiz.git
+git clone https://github.com/H02n9y9r/ocs-quiz.git
 cd ocs-quiz
 npm install
 npm --prefix web install   # 日志页前端的依赖，不装会导致部署失败
