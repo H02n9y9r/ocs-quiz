@@ -21,7 +21,7 @@ LOG_ENABLED = "true"
 binding = "DB"
 database_name = "ocs-quiz-db"
 # 创建数据库: wrangler d1 create ocs-quiz-db, 然后将输出的 database_id 填入此处
-database_id = "b38b1e17-777e-43ab-85d1-7b395e7cda30"
+database_id = "bac09fed-fd4c-4c76-8519-5f1ece0dadad"
 
 [observability]
 enabled = false
