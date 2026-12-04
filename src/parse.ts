@@ -1,6 +1,8 @@
 export interface ParsedAnswer {
   answers: string[];
   reason: string;
+  /** 填空题完整回填后的题干, 用于按固定上下文还原空内片段。 */
+  filledQuestion?: string;
 }
 
 /**
@@ -16,14 +18,23 @@ export function parseLlmAnswer(raw: string, type: string): ParsedAnswer {
   if (obj) {
     const rawAnswers = obj.answers ?? obj.answer ?? obj.result;
     const answers = Array.isArray(rawAnswers)
-      ? rawAnswers.map((v: unknown) => String(v).trim()).filter(Boolean)
-      : splitStringAnswers(typeof rawAnswers === 'string' ? rawAnswers : String(rawAnswers ?? ''), type);
+      ? rawAnswers.map((v: unknown) =>
+          type === 'completion' && typeof v !== 'string' && typeof v !== 'number' ? '' : String(v).trim()
+        )
+      : type === 'completion' && rawAnswers != null && typeof rawAnswers !== 'string' && typeof rawAnswers !== 'number'
+        ? ['']
+        : splitStringAnswers(typeof rawAnswers === 'string' ? rawAnswers : String(rawAnswers ?? ''), type);
     return {
-      answers: dedupe(answers),
-      reason: typeof obj.reason === 'string' ? obj.reason.slice(0, 500) : ''
+      // 填空答案是按空位排列的序列: 重复项和空项都不能过滤, 否则会导致后续空位错配。
+      answers: type === 'completion' ? answers : dedupe(answers.filter(Boolean)),
+      reason: typeof obj.reason === 'string' ? obj.reason.slice(0, 500) : '',
+      ...(type === 'completion' && typeof obj.filledQuestion === 'string'
+        ? { filledQuestion: obj.filledQuestion }
+        : {})
     };
   }
-  return { answers: dedupe(splitStringAnswers(text, type)), reason: '' };
+  const answers = splitStringAnswers(text, type);
+  return { answers: type === 'completion' ? answers : dedupe(answers), reason: '' };
 }
 
 function stripFences(text: string): string {
@@ -52,10 +63,7 @@ function splitStringAnswers(s: string, type: string): string[] {
   s = s.trim();
   if (!s) return [];
   if (type === 'completion') {
-    return s
-      .split('|')
-      .map((t) => t.trim())
-      .filter(Boolean);
+    return s.split('|').map((t) => t.trim());
   }
   const cleaned = s.replace(/[,，.。、;；#\s]+/g, '');
   if (/^[A-Za-z]+$/.test(cleaned)) {

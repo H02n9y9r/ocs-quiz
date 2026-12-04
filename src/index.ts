@@ -1,3 +1,4 @@
+import { resolveCompletionAnswers } from './completion';
 import { authorize, clientIp, handleOptions, json } from './http';
 import { extractImageUrls } from './images';
 import {
@@ -231,9 +232,17 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
   const parsed = parseLlmAnswer(result.content, type);
   const reason = parsed.reason;
   // 选择/判断题的字母答案换成选项原文, OCS 才能稳定匹配 (见 lettersToOptionTexts)
-  const answers = type === 'completion' ? parsed.answers : lettersToOptionTexts(parsed.answers, options);
+  let answers: string[] = [];
+  let answerError = '';
+  try {
+    answers = type === 'completion'
+      ? resolveCompletionAnswers(title, parsed)
+      : lettersToOptionTexts(parsed.answers, options);
+  } catch (err) {
+    answerError = err instanceof Error ? err.message : String(err);
+  }
   // 模型正常返回但答案为空不换候选: 换模型多半同样答不出, 只会多等一轮
-  const status = answers.length > 0 ? 'ok' : 'no_answer';
+  const status = answerError ? 'error' : answers.length > 0 ? 'ok' : 'no_answer';
   await log({
     ...logBase,
     model: candidate.model,
@@ -241,7 +250,7 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     reason,
     latencyMs,
     status,
-    error: '',
+    error: answerError,
     promptTokens: result.usage.promptTokens,
     completionTokens: result.usage.completionTokens,
     cachedTokens: result.usage.cachedTokens,
@@ -249,6 +258,7 @@ async function handleSearch(request: Request, env: Env): Promise<Response> {
     baseUrl: candidate.baseUrl,
     fallbacks
   });
+  if (answerError) return json({ code: 1, msg: answerError });
   if (status === 'no_answer') {
     return json({ code: 1, msg: `无法作答: ${reason || '模型未给出答案'}` });
   }
