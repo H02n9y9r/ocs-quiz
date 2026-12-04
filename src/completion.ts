@@ -72,9 +72,16 @@ export function resolveCompletionAnswers(title: string, parsed: ParsedAnswer): s
   }
   // Adjacent blanks still have a known count, but no unique extraction anchor.
   const canExtract = parts && parts.slice(1, -1).every((part) => part.trim());
-  if (parts && canExtract && parsed.filledQuestion !== undefined) {
+  if (parts) {
+    if (parsed.filledQuestion === undefined) {
+      throw new Error('可见填空题缺少 filledQuestion 回填校验, 已停止自动回填');
+    }
     if (parsed.filledQuestion === title) throw new Error('填空回填题干仍含未替换的空位');
-    return extractFragments(parts, parsed.filledQuestion);
+    if (canExtract) return extractFragments(parts, parsed.filledQuestion);
+    const expected = fillCompletion(title, answers);
+    if (parsed.filledQuestion !== expected) {
+      throw new Error('填空答案与回填后的题干不一致, 已停止自动回填');
+    }
   }
   return answers;
 }

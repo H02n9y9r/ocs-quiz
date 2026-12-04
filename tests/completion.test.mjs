@@ -48,8 +48,8 @@ test('legitimate repeated characters are retained', () => {
   assert.deepEqual(resolveCompletionAnswers('人____平等', parse(['人'], { filledQuestion: '人人平等' })), ['人']);
   assert.deepEqual(resolveCompletionAnswers('____性', parse(['惯性'], { filledQuestion: '惯性性' })), ['惯性']);
 });
-test('answers are never blindly stripped for a shared suffix', () => {
-  assert.deepEqual(resolveCompletionAnswers('____性', parse(['惯性'])), ['惯性']);
+test('visible blanks require a filledQuestion even if the raw answer appears complete', () => {
+  assert.throws(() => resolveCompletionAnswers('____性', parse(['惯性'])), /缺少 filledQuestion/);
 });
 test('repeated answers survive multi-blank alignment', () => {
   assert.deepEqual(resolveCompletionAnswers('甲为____,乙为____。', parse(['相同', '相同'], {
@@ -80,15 +80,16 @@ test('ambiguous alignment is rejected instead of arbitrarily cropping', () => {
   })), /歧义/);
 });
 test('single-blank answer punctuation is preserved', () => {
-  assert.deepEqual(resolveCompletionAnswers('表达式____。', parse(['a|b'])), ['a|b']);
+  assert.deepEqual(resolveCompletionAnswers('表达式____。', parse(['a|b'], { filledQuestion: '表达式a|b。' })), ['a|b']);
 });
 test('identifiers and questions without visible blanks retain legacy behavior', () => {
   assert.deepEqual(resolveCompletionAnswers('说明 __init__ 的用途', parse(['初始化'])), ['初始化']);
   assert.deepEqual(resolveCompletionAnswers('图片中的空', parse(['甲', '甲'])), ['甲', '甲']);
 });
-test('adjacent blanks still validate answer count', () => {
+test('adjacent blanks still validate answer count and matching filled question', () => {
   assert.throws(() => resolveCompletionAnswers('____ ____', parse(['甲'])), /数量不匹配/);
   assert.deepEqual(resolveCompletionAnswers('____ ____', parse(['甲', '甲'], { filledQuestion: '甲 甲' })), ['甲', '甲']);
+  assert.throws(() => resolveCompletionAnswers('____ ____', parse(['甲', '乙'], { filledQuestion: '乙 甲' })), /答案与回填后的题干不一致/);
 });
 test('empty function-call parentheses are not treated as a blank', () => {
   assert.deepEqual(resolveCompletionAnswers('调用 f() 的结果是____。', parse(['1'], {
@@ -226,6 +227,12 @@ test('review timeout fails closed and invalid drafts skip review', async (t) => 
   assert.equal((await badDraft.json()).code, 1);
   assert.equal(calls, 1);
 });
+test('real Worker returns no answer for a visible blank without filledQuestion', async (t) => {
+  const response = await search(t, '____性', ['可解释']);
+  assert.equal(response.code, 1);
+  assert.match(response.msg, /缺少 filledQuestion/);
+  assert.equal(response.data, undefined);
+});
 test('real Worker API returns only the fragment and OCS handler preserves it', async (t) => {
   const response = await search(t, '称为____性。', ['可解释性'], { filledQuestion: '称为可解释性。' });
   assert.equal(response.code, 0);
@@ -234,7 +241,7 @@ test('real Worker API returns only the fragment and OCS handler preserves it', a
   assert.equal(handler(response)[1], '可解释');
 });
 test('real Worker API and OCS keep identical answers for two blanks', async (t) => {
-  const response = await search(t, '____和____', ['甲', '甲']);
+  const response = await search(t, '____和____', ['甲', '甲'], { filledQuestion: '甲和甲' });
   assert.deepEqual(response.data.answers, ['甲', '甲']);
   const handler = new Function(buildOcsConfig('https://quiz.example')[0].handler)();
   assert.equal(handler(response)[1], '甲#甲');
